@@ -60,13 +60,27 @@ var (
 	ErrTokenExpiresAt = errors.New("token has an invalid expiresAt")
 	// ErrTokenIssuedAt is returned when the token has an invalid issuedAt.
 	ErrTokenIssuedAt = errors.New("token has an invalid issuedAt")
+	// ErrTestTokenRejected is returned when a test-mode token ("test_number": true) is rejected.
+	ErrTestTokenRejected = errors.New("token is a test token; to accept test tokens during development, pass &VerifyTokenOptions{AcceptTestTokens: true} to VerifyTokenWithOptions")
 )
+
+// IsTestTokenRejected checks if the given error was due to a rejected test-mode token.
+func IsTestTokenRejected(err error) bool {
+	return errors.Is(err, ErrTestTokenRejected)
+}
+
+// VerifyTokenOptions configures VerifyTokenWithOptions.
+type VerifyTokenOptions struct {
+	// AcceptTestTokens accepts test-mode tokens ("test_number": true).
+	// Enable only during development and testing.
+	AcceptTestTokens bool
+}
 
 // DecodedVerificationToken represents a verified FPNV token.
 //
 // DecodedVerificationToken provides typed accessors to the common JWT fields such as Audience (aud)
-// and ExpiresAt (exp). Additionally, it provides an PhoneNumber field,
-// which is an alias for Subject (sub).
+// and ExpiresAt (exp). Additionally, it provides a PhoneNumber field (an alias for Subject) and a
+// TestNumber field indicating whether the token was issued in test mode ("test_number": true).
 // Any additional JWT claims can be accessed via the Claims map of DecodedVerificationToken.
 type DecodedVerificationToken struct {
 	Issuer      string
@@ -75,6 +89,7 @@ type DecodedVerificationToken struct {
 	ExpiresAt   time.Time
 	IssuedAt    time.Time
 	PhoneNumber string
+	TestNumber  bool
 	Claims      map[string]interface{}
 }
 
@@ -113,10 +128,26 @@ func NewClient(ctx context.Context, conf *internal.PhoneNumberVerificationConfig
 //   - The JWT contains valid issuer (iss) and audience (aud) claims that match the issuerPrefix
 //     and projectID of the tokenVerifier.
 //   - The JWT is not expired, and it has been issued some time in the past.
+//   - The JWT was not issued in test mode ("test_number": true).
 //
 // If any of the above conditions are not met, an error is returned.
 // Otherwise, a pointer to a decoded FPNV token is returned.
+// Equivalent to VerifyTokenWithOptions with context.Background() and nil options.
 func (c *Client) VerifyToken(token string) (*DecodedVerificationToken, error) {
+	return c.VerifyTokenWithOptions(context.Background(), token, nil)
+}
+
+// VerifyTokenWithOptions verifies the given Firebase Phone Number Verification (FPNV) token
+// using the given options.
+//
+// Passing nil opts behaves like VerifyToken and rejects test-mode tokens ("test_number": true).
+func (c *Client) VerifyTokenWithOptions(ctx context.Context, token string, opts *VerifyTokenOptions) (*DecodedVerificationToken, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+
 	if c.projectID == "" {
 		return nil, ErrProjectIDRequired
 	}
@@ -199,6 +230,11 @@ func (c *Client) VerifyToken(token string) (*DecodedVerificationToken, error) {
 		return nil, ErrTokenIssuedAt
 	}
 
+	testNumber, _ := claims["test_number"].(bool)
+	if testNumber && (opts == nil || !opts.AcceptTestTokens) {
+		return nil, ErrTestTokenRejected
+	}
+
 	decodedVerificationToken := DecodedVerificationToken{
 		Issuer:      iss,
 		Subject:     sub,
@@ -206,10 +242,11 @@ func (c *Client) VerifyToken(token string) (*DecodedVerificationToken, error) {
 		ExpiresAt:   time.Unix(int64(exp), 0),
 		IssuedAt:    time.Unix(int64(iat), 0),
 		PhoneNumber: sub,
+		TestNumber:  testNumber,
 	}
 
 	// Remove all the claims we've already parsed.
-	for _, usedClaim := range []string{"iss", "sub", "aud", "exp", "iat"} {
+	for _, usedClaim := range []string{"iss", "sub", "aud", "exp", "iat", "test_number"} {
 		delete(claims, usedClaim)
 	}
 	decodedVerificationToken.Claims = claims
