@@ -21,6 +21,8 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -383,8 +385,178 @@ func TestVerifyToken(t *testing.T) {
 			if len(got.Audience) == 0 || got.Audience[0] != validAudience {
 				t.Errorf("VerifyToken() Audience = %v, want %v", got.Audience, validAudience)
 			}
+			if got.TestNumber {
+				t.Errorf("VerifyToken() TestNumber = true, want false")
+			}
 		})
 	}
+}
+
+func TestVerifyTokenWithOptions(t *testing.T) {
+	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kid := "test-key-id"
+	jwksJSON, err := createJWKSJSON(&privateKey.PublicKey, kid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwks, err := keyfunc.NewJSON(jwksJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	projectID := "my-project-id"
+	client := &Client{
+		projectID: projectID,
+		jwks:      jwks,
+	}
+
+	validIssuer := issuerPrefix + "some-issuer-suffix"
+	validAudience := issuerPrefix + projectID
+	validSub := "+15555550100"
+
+	makeClaims := func(extra map[string]interface{}) jwt.MapClaims {
+		c := jwt.MapClaims{
+			"iss":   validIssuer,
+			"aud":   []string{validAudience},
+			"sub":   validSub,
+			"iat":   time.Now().Unix(),
+			"exp":   time.Now().Add(time.Hour).Unix(),
+			"nonce": "nonce-123",
+		}
+		for k, v := range extra {
+			c[k] = v
+		}
+		return c
+	}
+
+	testToken := generateToken(t, privateKey, &kid, makeClaims(map[string]interface{}{
+		"test_number": true,
+	}))
+	prodToken := generateToken(t, privateKey, &kid, makeClaims(nil))
+	prodExplicitFalseToken := generateToken(t, privateKey, &kid, makeClaims(map[string]interface{}{
+		"test_number": false,
+	}))
+
+	t.Run("VerifyToken rejects test token by default", func(t *testing.T) {
+		got, err := client.VerifyToken(testToken)
+		if got != nil {
+			t.Errorf("VerifyToken() = %v, want nil", got)
+		}
+		if !IsTestTokenRejected(err) {
+			t.Errorf("IsTestTokenRejected(%v) = false, want true", err)
+		}
+		if !errors.Is(err, ErrTestTokenRejected) {
+			t.Errorf("errors.Is(%v, ErrTestTokenRejected) = false, want true", err)
+		}
+	})
+
+	t.Run("VerifyTokenWithOptions nil opts rejects test token", func(t *testing.T) {
+		got, err := client.VerifyTokenWithOptions(context.Background(), testToken, nil)
+		if got != nil {
+			t.Errorf("VerifyTokenWithOptions() = %v, want nil", got)
+		}
+		if !IsTestTokenRejected(err) {
+			t.Errorf("IsTestTokenRejected(%v) = false, want true", err)
+		}
+	})
+
+	t.Run("VerifyTokenWithOptions AcceptTestTokens false rejects test token", func(t *testing.T) {
+		got, err := client.VerifyTokenWithOptions(context.Background(), testToken, &VerifyTokenOptions{
+			AcceptTestTokens: false,
+		})
+		if got != nil {
+			t.Errorf("VerifyTokenWithOptions() = %v, want nil", got)
+		}
+		if !IsTestTokenRejected(err) {
+			t.Errorf("IsTestTokenRejected(%v) = false, want true", err)
+		}
+	})
+
+	t.Run("VerifyTokenWithOptions AcceptTestTokens true accepts test token", func(t *testing.T) {
+		got, err := client.VerifyTokenWithOptions(context.Background(), testToken, &VerifyTokenOptions{
+			AcceptTestTokens: true,
+		})
+		if err != nil {
+			t.Fatalf("VerifyTokenWithOptions() unexpected error = %v", err)
+		}
+		if !got.TestNumber {
+			t.Errorf("TestNumber = false, want true")
+		}
+		if got.PhoneNumber != validSub {
+			t.Errorf("PhoneNumber = %q, want %q", got.PhoneNumber, validSub)
+		}
+		if _, exists := got.Claims["test_number"]; exists {
+			t.Errorf("Claims should not contain parsed claim test_number, got %v", got.Claims)
+		}
+		if got.Claims["nonce"] != "nonce-123" {
+			t.Errorf("Claims[nonce] = %v, want nonce-123", got.Claims["nonce"])
+		}
+	})
+
+	t.Run("Production token succeeds with TestNumber false", func(t *testing.T) {
+		for _, tok := range []string{prodToken, prodExplicitFalseToken} {
+			got, err := client.VerifyTokenWithOptions(context.Background(), tok, &VerifyTokenOptions{
+				AcceptTestTokens: false,
+			})
+			if err != nil {
+				t.Fatalf("VerifyTokenWithOptions() unexpected error = %v", err)
+			}
+			if got.TestNumber {
+				t.Errorf("TestNumber = true, want false")
+			}
+			if _, exists := got.Claims["test_number"]; exists {
+				t.Errorf("Claims should not contain parsed claim test_number, got %v", got.Claims)
+			}
+		}
+	})
+
+	t.Run("Expired test token fails expiry before test-token check", func(t *testing.T) {
+		expiredTestToken := generateToken(t, privateKey, &kid, jwt.MapClaims{
+			"iss":         validIssuer,
+			"aud":         []string{validAudience},
+			"sub":         validSub,
+			"iat":         time.Now().Add(-2 * time.Hour).Unix(),
+			"exp":         time.Now().Add(-1 * time.Hour).Unix(),
+			"test_number": true,
+		})
+		_, err := client.VerifyToken(expiredTestToken)
+		if err == nil {
+			t.Fatal("VerifyToken() error = nil, want expired error")
+		}
+		if IsTestTokenRejected(err) {
+			t.Errorf("IsTestTokenRejected(%v) = true, want false for expired token", err)
+		}
+	})
+
+	t.Run("Cancelled context returns context error", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, err := client.VerifyTokenWithOptions(ctx, prodToken, &VerifyTokenOptions{
+			AcceptTestTokens: true,
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("VerifyTokenWithOptions() err = %v, want context.Canceled", err)
+		}
+	})
+
+	t.Run("IsTestTokenRejected helper", func(t *testing.T) {
+		if IsTestTokenRejected(nil) {
+			t.Errorf("IsTestTokenRejected(nil) = true, want false")
+		}
+		if IsTestTokenRejected(ErrTokenIssuer) {
+			t.Errorf("IsTestTokenRejected(ErrTokenIssuer) = true, want false")
+		}
+		if !IsTestTokenRejected(ErrTestTokenRejected) {
+			t.Errorf("IsTestTokenRejected(ErrTestTokenRejected) = false, want true")
+		}
+		wrapped := fmt.Errorf("wrapped: %w", ErrTestTokenRejected)
+		if !IsTestTokenRejected(wrapped) {
+			t.Errorf("IsTestTokenRejected(wrapped) = false, want true")
+		}
+	})
 }
 
 // Helper to create a JWKS JSON byte slice from an ECDSA public key
