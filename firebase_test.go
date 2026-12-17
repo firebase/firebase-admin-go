@@ -19,10 +19,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -33,6 +35,11 @@ import (
 	"golang.org/x/oauth2/google"
 	"google.golang.org/api/option"
 	"google.golang.org/api/transport"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 )
 
 const credEnvVar = "GOOGLE_APPLICATION_CREDENTIALS"
@@ -351,6 +358,170 @@ func TestFirestoreWithNoProjectID(t *testing.T) {
 	if c, err := app.FirestoreWithDatabaseID(ctx, "other-db"); c != nil || err == nil {
 		t.Errorf("FirestoreWithDatabaseID() = (%v, %v); want (nil, error)", c, err)
 	}
+}
+
+func startMetadataCaptureServer(t *testing.T) (string, func(*testing.T) metadata.MD) {
+	t.Helper()
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen() failed: %v", err)
+	}
+	calls := make(chan metadata.MD, 16)
+	srv := grpc.NewServer(grpc.UnknownServiceHandler(func(_ any, stream grpc.ServerStream) error {
+		md, _ := metadata.FromIncomingContext(stream.Context())
+		calls <- md.Copy()
+		return status.Error(codes.Unimplemented, "captured metadata")
+	}))
+	go srv.Serve(lis)
+	t.Cleanup(func() {
+		srv.Stop()
+		lis.Close()
+	})
+	return lis.Addr().String(), func(t *testing.T) metadata.MD {
+		t.Helper()
+		select {
+		case md := <-calls:
+			return md
+		default:
+			t.Fatal("expected captured gRPC call, got none")
+			return nil
+		}
+	}
+}
+
+func assertFirestoreAPIClientHeader(t *testing.T, vals []string, extraTokens ...string) {
+	t.Helper()
+	if len(vals) != 1 {
+		t.Fatalf("x-goog-api-client len = %d (%q); want 1", len(vals), vals)
+	}
+	fields := strings.Fields(vals[0])
+	count := 0
+	for _, f := range fields {
+		if f == apiClientToken {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Errorf("x-goog-api-client = %q; want %q once (got %d)", vals[0], apiClientToken, count)
+	}
+	for _, prefix := range []string{"gl-go/", "gccl/", "gax/", "grpc/"} {
+		if !slices.ContainsFunc(fields, func(f string) bool { return strings.HasPrefix(f, prefix) }) {
+			t.Errorf("x-goog-api-client = %q; missing prefix %q", vals[0], prefix)
+		}
+	}
+	for _, tok := range extraTokens {
+		if !slices.Contains(fields, tok) {
+			t.Errorf("x-goog-api-client = %q; missing token %q", vals[0], tok)
+		}
+	}
+}
+
+func TestFirestoreMetricsHeader(t *testing.T) {
+	ctx := context.Background()
+	t.Setenv("FIRESTORE_EMULATOR_HOST", "")
+	addr, nextCall := startMetadataCaptureServer(t)
+
+	newLocalApp := func(t *testing.T, extra ...option.ClientOption) *App {
+		t.Helper()
+		opts := append([]option.ClientOption{
+			option.WithEndpoint(addr),
+			option.WithoutAuthentication(),
+			option.WithGRPCDialOption(grpc.WithTransportCredentials(insecure.NewCredentials())),
+		}, extra...)
+		app, err := NewApp(ctx, &Config{ProjectID: "mock-project-id"}, opts...)
+		if err != nil {
+			t.Fatalf("NewApp() failed: %v", err)
+		}
+		return app
+	}
+
+	expectUnimplemented := func(t *testing.T, op string, err error) metadata.MD {
+		t.Helper()
+		if status.Code(err) != codes.Unimplemented {
+			t.Fatalf("%s err = %v; want Unimplemented", op, err)
+		}
+		return nextCall(t)
+	}
+
+	t.Run("stream_and_unary", func(t *testing.T) {
+		client, err := newLocalApp(t).Firestore(ctx)
+		if err != nil {
+			t.Fatalf("Firestore() failed: %v", err)
+		}
+		defer client.Close()
+
+		_, err = client.Doc("col/doc").Get(ctx)
+		assertFirestoreAPIClientHeader(t, expectUnimplemented(t, "Doc.Get()", err).Get(apiClientHeader))
+		_, err = client.Doc("col/doc").Delete(ctx)
+		assertFirestoreAPIClientHeader(t, expectUnimplemented(t, "Doc.Delete()", err).Get(apiClientHeader))
+	})
+
+	t.Run("named_database", func(t *testing.T) {
+		client, err := newLocalApp(t).FirestoreWithDatabaseID(ctx, "other-db")
+		if err != nil {
+			t.Fatalf("FirestoreWithDatabaseID() failed: %v", err)
+		}
+		defer client.Close()
+
+		_, err = client.Doc("col/doc").Delete(ctx)
+		md := expectUnimplemented(t, "Doc.Delete()", err)
+		assertFirestoreAPIClientHeader(t, md.Get(apiClientHeader))
+		if params := strings.Join(md.Get("x-goog-request-params"), " "); !strings.Contains(params, "other-db") {
+			t.Errorf("x-goog-request-params = %q; want to contain other-db", params)
+		}
+	})
+
+	t.Run("preserves_caller_user_agent", func(t *testing.T) {
+		client, err := newLocalApp(t, option.WithUserAgent("custom-agent/1.2")).Firestore(ctx)
+		if err != nil {
+			t.Fatalf("Firestore() failed: %v", err)
+		}
+		defer client.Close()
+
+		_, err = client.Doc("col/doc").Delete(ctx)
+		md := expectUnimplemented(t, "Doc.Delete()", err)
+		assertFirestoreAPIClientHeader(t, md.Get(apiClientHeader))
+		ua := md.Get("user-agent")
+		if len(ua) != 1 || !strings.HasPrefix(ua[0], "custom-agent/1.2 ") || !strings.Contains(ua[0], "grpc-go/") {
+			t.Errorf("user-agent = %q; want custom-agent/1.2 prefix and grpc-go/", ua)
+		}
+	})
+
+	t.Run("merges_caller_interceptors_and_deduplicates", func(t *testing.T) {
+		client, err := newLocalApp(
+			t,
+			option.WithGRPCDialOption(grpc.WithChainUnaryInterceptor(
+				func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+					ctx = metadata.AppendToOutgoingContext(ctx, apiClientHeader, "caller-tool/2.0", apiClientHeader, apiClientToken)
+					return invoker(ctx, method, req, reply, cc, opts...)
+				},
+			)),
+			option.WithGRPCDialOption(grpc.WithChainStreamInterceptor(
+				func(ctx context.Context, desc *grpc.StreamDesc, cc *grpc.ClientConn, method string, streamer grpc.Streamer, opts ...grpc.CallOption) (grpc.ClientStream, error) {
+					ctx = metadata.AppendToOutgoingContext(ctx, apiClientHeader, "caller-stream/3.0")
+					return streamer(ctx, desc, cc, method, opts...)
+				},
+			)),
+		).Firestore(ctx)
+		if err != nil {
+			t.Fatalf("Firestore() failed: %v", err)
+		}
+		defer client.Close()
+
+		_, err = client.Doc("col/doc").Delete(ctx)
+		assertFirestoreAPIClientHeader(t, expectUnimplemented(t, "Doc.Delete()", err).Get(apiClientHeader), "caller-tool/2.0")
+		_, err = client.Doc("col/doc").Get(ctx)
+		assertFirestoreAPIClientHeader(t, expectUnimplemented(t, "Doc.Get()", err).Get(apiClientHeader), "caller-stream/3.0")
+
+		emptyMD, _ := metadata.FromOutgoingContext(withAPIClientToken(ctx))
+		if !slices.Equal(emptyMD.Get(apiClientHeader), []string{apiClientToken}) {
+			t.Errorf("withAPIClientToken(empty) = %q; want [%q]", emptyMD.Get(apiClientHeader), apiClientToken)
+		}
+		existingCtx := metadata.NewOutgoingContext(ctx, metadata.Pairs(apiClientHeader, "gl-go/1.0 "+apiClientToken))
+		if withAPIClientToken(existingCtx) != existingCtx {
+			t.Errorf("withAPIClientToken(existing) returned a new context; want unchanged")
+		}
+	})
 }
 
 func TestInstanceID(t *testing.T) {
