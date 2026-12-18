@@ -22,6 +22,8 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"slices"
+	"strings"
 	"sync"
 
 	"cloud.google.com/go/firestore"
@@ -36,6 +38,8 @@ import (
 	"firebase.google.com/go/v4/storage"
 	"google.golang.org/api/option"
 	"google.golang.org/api/transport"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/metadata"
 )
 
 var defaultAuthOverrides = make(map[string]interface{})
@@ -45,6 +49,11 @@ const Version = "4.23.0"
 
 // firebaseEnvName is the name of the environment variable with the Config.
 const firebaseEnvName = "FIREBASE_CONFIG"
+
+const (
+	apiClientHeader = "x-goog-api-client"
+	apiClientToken  = "fire-admin/" + Version
+)
 
 // An App holds configuration and state common to all Firebase services that are exposed from the SDK.
 type App struct {
@@ -117,7 +126,61 @@ func (a *App) FirestoreWithDatabaseID(ctx context.Context, databaseID string) (*
 	if a.projectID == "" {
 		return nil, errors.New("project id is required to access Firestore")
 	}
-	return firestore.NewClientWithDatabase(ctx, a.projectID, databaseID, a.opts...)
+	return firestore.NewClientWithDatabase(
+		ctx, a.projectID, databaseID, slices.Concat(a.opts, firestoreMetricsOptions())...)
+}
+
+// firestoreMetricsOptions returns gRPC dial options that merge the SDK's
+// fire-admin token into outgoing x-goog-api-client metadata without
+// overwriting caller-supplied user agents or interceptors. Both unary and
+// stream interceptors are needed because operations such as DocumentRef.Get
+// use streaming RPCs (BatchGetDocuments).
+func firestoreMetricsOptions() []option.ClientOption {
+	return []option.ClientOption{
+		option.WithGRPCDialOption(grpc.WithChainUnaryInterceptor(
+			func(
+				ctx context.Context,
+				method string,
+				req, reply any,
+				cc *grpc.ClientConn,
+				invoker grpc.UnaryInvoker,
+				opts ...grpc.CallOption,
+			) error {
+				return invoker(withAPIClientToken(ctx), method, req, reply, cc, opts...)
+			},
+		)),
+		option.WithGRPCDialOption(grpc.WithChainStreamInterceptor(
+			func(
+				ctx context.Context,
+				desc *grpc.StreamDesc,
+				cc *grpc.ClientConn,
+				method string,
+				streamer grpc.Streamer,
+				opts ...grpc.CallOption,
+			) (grpc.ClientStream, error) {
+				return streamer(withAPIClientToken(ctx), desc, cc, method, opts...)
+			},
+		)),
+	}
+}
+
+func withAPIClientToken(ctx context.Context) context.Context {
+	md, _ := metadata.FromOutgoingContext(ctx)
+	vals := md.Get(apiClientHeader)
+	var parts []string
+	for _, v := range vals {
+		parts = append(parts, strings.Fields(v)...)
+	}
+	if slices.Contains(parts, apiClientToken) {
+		if len(vals) == 1 {
+			return ctx
+		}
+	} else {
+		parts = append(parts, apiClientToken)
+	}
+	md = md.Copy()
+	md.Set(apiClientHeader, strings.Join(parts, " "))
+	return metadata.NewOutgoingContext(ctx, md)
 }
 
 // InstanceID returns an instance of iid.Client.
