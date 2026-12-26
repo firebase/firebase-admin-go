@@ -53,7 +53,7 @@ jobs:
 
     - name: Send email on failure
       if: failure()
-      uses: firebase/firebase-admin-node/.github/actions/send-email@f5a4fa6e61bd406a011d64328f40609565fde2a6 # Admin Node SDK v14.5.1
+      uses: firebase/firebase-admin-node/.github/actions/send-email@e8a497025b04315bb6eabebe5b524a7f8716f932 # Admin Node SDK v14.7.0
       with:
         api-key: ${{ secrets.OSS_BOT_MAILGUN_KEY }}
         domain: ${{ secrets.OSS_BOT_MAILGUN_DOMAIN }}
@@ -68,7 +68,7 @@ jobs:
 
     - name: Send email on cancelled
       if: cancelled()
-      uses: firebase/firebase-admin-node/.github/actions/send-email@f5a4fa6e61bd406a011d64328f40609565fde2a6 # Admin Node SDK v14.5.1
+      uses: firebase/firebase-admin-node/.github/actions/send-email@e8a497025b04315bb6eabebe5b524a7f8716f932 # Admin Node SDK v14.7.0
       with:
         api-key: ${{ secrets.OSS_BOT_MAILGUN_KEY }}
         domain: ${{ secrets.OSS_BOT_MAILGUN_DOMAIN }}
