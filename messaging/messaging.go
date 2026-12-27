@@ -413,13 +413,16 @@ type LightSettings struct {
 
 // MarshalJSON marshals an LightSettings into JSON (for internal use only).
 func (l *LightSettings) MarshalJSON() ([]byte, error) {
-	clr, err := newColor(l.Color)
-	if err != nil {
-		return nil, err
+	var clr *color
+	if l.Color != "" {
+		var err error
+		if clr, err = newColor(l.Color); err != nil {
+			return nil, err
+		}
 	}
 
 	temp := struct {
-		Color            *color `json:"color"`
+		Color            *color `json:"color,omitempty"`
 		LightOnDuration  string `json:"light_on_duration"`
 		LightOffDuration string `json:"light_off_duration"`
 	}{

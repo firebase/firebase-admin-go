@@ -1606,4 +1606,12 @@ func TestLightSettingsUnmarshalWithoutColor(t *testing.T) {
 	if got.Color != "" {
 		t.Errorf("Color = %q; want empty", got.Color)
 	}
+
+	b, err := json.Marshal(&got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"light_on_duration":"1s","light_off_duration":"1s"}`; string(b) != want {
+		t.Errorf("Marshal() = %s; want %s", b, want)
+	}
 }
