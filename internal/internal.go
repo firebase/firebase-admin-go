@@ -16,6 +16,8 @@
 package internal
 
 import (
+	"regexp"
+	"strings"
 	"time"
 
 	"golang.org/x/oauth2"
@@ -124,4 +126,14 @@ type MockClock struct {
 // Now returns the timestamp set in the MockClock.
 func (m *MockClock) Now() time.Time {
 	return m.Timestamp
+}
+
+var safeURLSegmentPattern = regexp.MustCompile(`^[a-zA-Z0-9\-_.~]+$`)
+
+// IsSafeURLSegment reports whether segment is a safe single URL path segment.
+func IsSafeURLSegment(segment string) bool {
+	if segment == "" || strings.HasSuffix(segment, ".") {
+		return false
+	}
+	return safeURLSegmentPattern.MatchString(segment)
 }
