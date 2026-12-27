@@ -195,7 +195,7 @@ func validateTenantID(tenantID string) error {
 	if tenantID == "" {
 		return errors.New("tenantID must not be empty")
 	}
-	if !isSafeURLSegment(tenantID) {
+	if !internal.IsSafeURLSegment(tenantID) {
 		return fmt.Errorf("invalid tenantID: %q", tenantID)
 	}
 	return nil

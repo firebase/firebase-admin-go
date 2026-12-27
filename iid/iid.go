@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"firebase.google.com/go/v4/errorutils"
@@ -141,9 +142,12 @@ func (c *Client) DeleteInstanceID(ctx context.Context, iid string) error {
 	if iid == "" {
 		return errors.New("instance id must not be empty")
 	}
+	if !internal.IsSafeURLSegment(iid) {
+		return fmt.Errorf("invalid instance id: %q", iid)
+	}
 
-	url := fmt.Sprintf("%s/project/%s/instanceId/%s", c.endpoint, c.project, iid)
-	_, err := c.client.Do(ctx, &internal.Request{Method: http.MethodDelete, URL: url})
+	reqURL := fmt.Sprintf("%s/project/%s/instanceId/%s", c.endpoint, url.PathEscape(c.project), url.PathEscape(iid))
+	_, err := c.client.Do(ctx, &internal.Request{Method: http.MethodDelete, URL: reqURL})
 	return err
 }
 
