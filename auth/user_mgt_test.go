@@ -2600,3 +2600,11 @@ func echoServer(resp interface{}, t *testing.T) *mockAuthServer {
 func (s *mockAuthServer) Close() {
 	s.Srv.Close()
 }
+
+func TestImportUserWithoutUID(t *testing.T) {
+	user := (&UserToImport{}).Email("user@example.com")
+	want := "uid must be a non-empty string"
+	if _, err := user.validatedUserInfo(); err == nil || err.Error() != want {
+		t.Errorf("validatedUserInfo() = %v; want = %q", err, want)
+	}
+}

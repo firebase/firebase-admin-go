@@ -215,7 +215,8 @@ func (u *UserToImport) validatedUserInfo() (map[string]interface{}, error) {
 		info[k] = v
 	}
 
-	if err := validateUID(info["localId"].(string)); err != nil {
+	uid, _ := info["localId"].(string)
+	if err := validateUID(uid); err != nil {
 		return nil, err
 	}
 	if email, ok := info["email"]; ok {
