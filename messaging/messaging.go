@@ -451,7 +451,10 @@ func (l *LightSettings) UnmarshalJSON(b []byte) error {
 		return err
 	}
 
-	l.Color = temp.Color.toString()
+	l.Color = ""
+	if temp.Color != nil {
+		l.Color = temp.Color.toString()
+	}
 	l.LightOnDurationMillis = int64(on / time.Millisecond)
 	l.LightOffDurationMillis = int64(off / time.Millisecond)
 	return nil
@@ -534,9 +537,9 @@ func (c *color) toString() string {
 	blue := int(c.Blue * 255.0)
 	alpha := int(c.Alpha * 255.0)
 	if alpha == 255 {
-		return fmt.Sprintf("#%X%X%X", red, green, blue)
+		return fmt.Sprintf("#%02X%02X%02X", red, green, blue)
 	}
-	return fmt.Sprintf("#%X%X%X%X", red, green, blue, alpha)
+	return fmt.Sprintf("#%02X%02X%02X%02X", red, green, blue, alpha)
 }
 
 // AndroidFCMOptions contains additional options for features provided by the FCM Android SDK.
