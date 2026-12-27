@@ -48,8 +48,22 @@ func TestInvalidInstanceID(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := client.DeleteInstanceID(ctx, ""); err == nil {
-		t.Errorf("DeleteInstanceID(empty) = nil; want error")
+	invalidIDs := []string{
+		"",
+		".",
+		"..",
+		"../other",
+		"../../proj-b/instanceId/victim",
+		"foo/bar",
+		"foo?bar=1",
+		"foo#bar",
+		"foo%2fbar",
+		"foo.",
+	}
+	for _, id := range invalidIDs {
+		if err := client.DeleteInstanceID(ctx, id); err == nil {
+			t.Errorf("DeleteInstanceID(%q) = nil; want error", id)
+		}
 	}
 }
 
