@@ -1581,3 +1581,37 @@ var httpErrors = []struct {
 		check: errorutils.IsInternal,
 	},
 }
+
+func TestLightSettingsColorRoundTrip(t *testing.T) {
+	for _, want := range []string{"#000000", "#0A0B0C", "#FF8000", "#01020304"} {
+		b, err := json.Marshal(&LightSettings{Color: want})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got LightSettings
+		if err := json.Unmarshal(b, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Color != want {
+			t.Errorf("Color = %q; want = %q", got.Color, want)
+		}
+	}
+}
+
+func TestLightSettingsUnmarshalWithoutColor(t *testing.T) {
+	var got LightSettings
+	if err := json.Unmarshal([]byte(`{"light_on_duration":"1s","light_off_duration":"1s"}`), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Color != "" {
+		t.Errorf("Color = %q; want empty", got.Color)
+	}
+
+	b, err := json.Marshal(&got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"light_on_duration":"1s","light_off_duration":"1s"}`; string(b) != want {
+		t.Errorf("Marshal() = %s; want %s", b, want)
+	}
+}

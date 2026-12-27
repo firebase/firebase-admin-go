@@ -413,13 +413,16 @@ type LightSettings struct {
 
 // MarshalJSON marshals an LightSettings into JSON (for internal use only).
 func (l *LightSettings) MarshalJSON() ([]byte, error) {
-	clr, err := newColor(l.Color)
-	if err != nil {
-		return nil, err
+	var clr *color
+	if l.Color != "" {
+		var err error
+		if clr, err = newColor(l.Color); err != nil {
+			return nil, err
+		}
 	}
 
 	temp := struct {
-		Color            *color `json:"color"`
+		Color            *color `json:"color,omitempty"`
 		LightOnDuration  string `json:"light_on_duration"`
 		LightOffDuration string `json:"light_off_duration"`
 	}{
@@ -451,7 +454,10 @@ func (l *LightSettings) UnmarshalJSON(b []byte) error {
 		return err
 	}
 
-	l.Color = temp.Color.toString()
+	l.Color = ""
+	if temp.Color != nil {
+		l.Color = temp.Color.toString()
+	}
 	l.LightOnDurationMillis = int64(on / time.Millisecond)
 	l.LightOffDurationMillis = int64(off / time.Millisecond)
 	return nil
@@ -534,9 +540,9 @@ func (c *color) toString() string {
 	blue := int(c.Blue * 255.0)
 	alpha := int(c.Alpha * 255.0)
 	if alpha == 255 {
-		return fmt.Sprintf("#%X%X%X", red, green, blue)
+		return fmt.Sprintf("#%02X%02X%02X", red, green, blue)
 	}
-	return fmt.Sprintf("#%X%X%X%X", red, green, blue, alpha)
+	return fmt.Sprintf("#%02X%02X%02X%02X", red, green, blue, alpha)
 }
 
 // AndroidFCMOptions contains additional options for features provided by the FCM Android SDK.
