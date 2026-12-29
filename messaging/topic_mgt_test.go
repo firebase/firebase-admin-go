@@ -24,7 +24,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"firebase.google.com/go/v4/errorutils"
 	"firebase.google.com/go/v4/internal"
 )
 
@@ -457,4 +459,135 @@ var invalidTopicMgtArgs = []struct {
 		topic:  "topic",
 		want:   "tokens list must not contain empty strings",
 	},
+}
+
+func TestListTopicSubscriptions(t *testing.T) {
+	var mu sync.Mutex
+	var requests []*http.Request
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requests = append(requests, r)
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Query().Get("pageToken") == "" {
+			w.Write([]byte(`{
+				"topicSubscriptions": [
+					{"topicName": "topic1", "createTime": "2026-12-29T14:17:10.139204Z"}
+				],
+				"nextPageToken": "next"
+			}`))
+			return
+		}
+		w.Write([]byte(`{
+			"topicSubscriptions": [
+				{"topicName": "topic2", "createTime": "2026-12-30T00:00:00Z"}
+			]
+		}`))
+	}))
+	defer ts.Close()
+
+	ctx := context.Background()
+	client, err := NewClient(ctx, testMessagingConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.fcmEndpoint = ts.URL
+
+	subs, err := client.ListTopicSubscriptions(ctx, "test-fid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(subs) != 2 {
+		t.Fatalf("len(subs) = %d, want 2", len(subs))
+	}
+	if subs[0].TopicName != "topic1" || subs[1].TopicName != "topic2" {
+		t.Errorf("TopicNames = (%q, %q), want (topic1, topic2)", subs[0].TopicName, subs[1].TopicName)
+	}
+	wantTime := time.Date(2026, 12, 29, 14, 17, 10, 139204000, time.UTC)
+	if !subs[0].CreateTime.Equal(wantTime) {
+		t.Errorf("CreateTime = %v, want %v", subs[0].CreateTime, wantTime)
+	}
+
+	if len(requests) != 2 {
+		t.Fatalf("got %d requests, want 2", len(requests))
+	}
+	wantPath := "/projects/test-project/registrations/test-fid/topicSubscriptions"
+	for i, r := range requests {
+		if r.Method != http.MethodGet {
+			t.Errorf("requests[%d].Method = %q, want GET", i, r.Method)
+		}
+		if r.URL.Path != wantPath {
+			t.Errorf("requests[%d].Path = %q, want %q", i, r.URL.Path, wantPath)
+		}
+		if r.URL.Query().Get("pageSize") != "1000" {
+			t.Errorf("requests[%d].pageSize = %q, want 1000", i, r.URL.Query().Get("pageSize"))
+		}
+	}
+	if token := requests[1].URL.Query().Get("pageToken"); token != "next" {
+		t.Errorf("requests[1].pageToken = %q, want next", token)
+	}
+}
+
+func TestListTopicSubscriptionsError(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		w.Write([]byte(`{"error": {"status": "PERMISSION_DENIED", "message": "permission denied"}}`))
+	}))
+	defer ts.Close()
+
+	ctx := context.Background()
+	client, err := NewClient(ctx, testMessagingConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.fcmEndpoint = ts.URL
+
+	subs, err := client.ListTopicSubscriptions(ctx, "test-fid")
+	if err == nil {
+		t.Fatal("ListTopicSubscriptions() = nil error, want error")
+	}
+	if subs != nil {
+		t.Errorf("ListTopicSubscriptions() = %v, want nil", subs)
+	}
+	if !errorutils.IsPermissionDenied(err) {
+		t.Errorf("ListTopicSubscriptions() error = %v, want PERMISSION_DENIED", err)
+	}
+}
+
+func TestListTopicSubscriptionsInvalidArgs(t *testing.T) {
+	ctx := context.Background()
+	client, err := NewClient(ctx, testMessagingConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	subs, err := client.ListTopicSubscriptions(ctx, "")
+	if err == nil || err.Error() != "registration ID must not be empty" {
+		t.Errorf("ListTopicSubscriptions(\"\") = (%v, %v), want error", subs, err)
+	}
+}
+
+func TestListTopicSubscriptionsInvalidCreateTime(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{
+			"topicSubscriptions": [
+				{"topicName": "topic1", "createTime": "not-a-time"}
+			]
+		}`))
+	}))
+	defer ts.Close()
+
+	ctx := context.Background()
+	client, err := NewClient(ctx, testMessagingConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.fcmEndpoint = ts.URL
+
+	if _, err := client.ListTopicSubscriptions(ctx, "test-fid"); err == nil {
+		t.Error("ListTopicSubscriptions() = nil error, want error")
+	}
 }
