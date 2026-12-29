@@ -20,7 +20,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
+	"time"
 
 	"firebase.google.com/go/v4/internal"
 )
@@ -30,6 +32,8 @@ const (
 	iidSubscribe              = "batchAdd"
 	iidUnsubscribe            = "batchRemove"
 	maxTopicManagementWorkers = 100
+
+	topicSubscriptionsPageSize = 1000
 )
 
 // TopicManagementResponse is the result produced by topic management operations.
@@ -211,6 +215,52 @@ func (c *fcmClient) SubscribeToTopic(ctx context.Context, tokens []string, topic
 // The tokens list must not be empty, and have at most 1000 tokens.
 func (c *fcmClient) UnsubscribeFromTopic(ctx context.Context, tokens []string, topic string) (*TopicManagementResponse, error) {
 	return c.makeTopicManagementRequestV1(ctx, tokens, topic, false)
+}
+
+// TopicSubscription represents a subscription of a registration to a topic.
+type TopicSubscription struct {
+	TopicName  string    `json:"topicName,omitempty"`
+	CreateTime time.Time `json:"createTime,omitempty"`
+}
+
+type listTopicSubscriptionsResponse struct {
+	TopicSubscriptions []*TopicSubscription `json:"topicSubscriptions"`
+	NextPageToken      string               `json:"nextPageToken"`
+}
+
+// ListTopicSubscriptions lists the topic subscriptions of the given registration ID (FID or FCM
+// registration token) via the FCM v1 API.
+//
+// All pages are fetched internally, so the returned slice contains every subscription.
+func (c *fcmClient) ListTopicSubscriptions(ctx context.Context, registrationID string) ([]*TopicSubscription, error) {
+	if registrationID == "" {
+		return nil, fmt.Errorf("registration ID must not be empty")
+	}
+	encodedID := url.PathEscape(registrationID)
+
+	subscriptions := make([]*TopicSubscription, 0, topicSubscriptionsPageSize)
+	pageToken := ""
+	for {
+		query := url.Values{}
+		query.Set("pageSize", strconv.Itoa(topicSubscriptionsPageSize))
+		if pageToken != "" {
+			query.Set("pageToken", pageToken)
+		}
+		request := &internal.Request{
+			Method: http.MethodGet,
+			URL: fmt.Sprintf("%s/projects/%s/registrations/%s/topicSubscriptions?%s",
+				c.fcmEndpoint, c.project, encodedID, query.Encode()),
+		}
+		var result listTopicSubscriptionsResponse
+		if _, err := c.httpClient.DoAndUnmarshal(ctx, request, &result); err != nil {
+			return nil, err
+		}
+		subscriptions = append(subscriptions, result.TopicSubscriptions...)
+		if result.NextPageToken == "" {
+			return subscriptions, nil
+		}
+		pageToken = result.NextPageToken
+	}
 }
 
 func (c *fcmClient) makeTopicManagementRequestV1(ctx context.Context, tokens []string, topic string, isSubscribe bool) (*TopicManagementResponse, error) {
